@@ -8651,8 +8651,11 @@ class CcBoxView(CcAccessBase):
             for kw in msgs:
                 await interaction.followup.send(ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), **kw)
         except Exception as ex:
-            print(f"cc preview error: {ex}", flush=True)
-            await interaction.followup.send("❌ نەتوانرا پیشان بدرێت (فایلەکە زۆر گەورەیە یان ونبووە).", ephemeral=True)
+            import traceback
+            traceback.print_exc()
+            print(f"cc preview error: {type(ex).__name__}: {ex}", flush=True)
+            reason = "فایلەکە ونبووە" if isinstance(ex, FileNotFoundError) else f"{type(ex).__name__}: {str(ex)[:300]}"
+            await interaction.followup.send(f"❌ نەتوانرا پیشان بدرێت\n```{reason}```", ephemeral=True)
 
     @discord.ui.button(label="پاشەکەوت", emoji="💾", style=discord.ButtonStyle.success, row=2)
     async def save_btn(self, interaction, button):
@@ -8792,6 +8795,8 @@ async def custom_cmd_on_message(message):
                 rec = hit if i == 0 else {}
                 await cc_send(message, rec, allowed_mentions=mentions, **kw)
         except FileNotFoundError:
+            print(f"cc missing files for '{hit['name']}' (guild {message.guild.id}): "
+                  f"{cc_missing_files(hit)} | dir={os.path.abspath(CC_MEDIA_DIR)}", flush=True)
             await message.channel.send("❌ فایلی ئەم کۆماندە ونبووە، لە /add-commands دووبارە دایبنێ.", delete_after=8)
         except discord.Forbidden:
             try:
@@ -9924,6 +9929,33 @@ CPY_TYPES = {
 CPY_PER_PAGE = 25
 
 
+def cc_missing_files(rec):
+    """فایلەکانی کۆماندێک کە لەسەر دیسک نەماون"""
+    return sorted(p for p in cc_record_files(rec) if not os.path.isfile(os.path.join(CC_MEDIA_DIR, p)))
+
+
+async def cc_media_startup_report():
+    """لە لۆگی Railway پیشان دەدات فایلی کۆماندەکان ماون یان نا"""
+    try:
+        total = missing = 0
+        for gid, data in config.items():
+            for rec in (data.get("custom_cmds") or []) if isinstance(data, dict) else []:
+                total += len(cc_record_files(rec))
+                lost = cc_missing_files(rec)
+                missing += len(lost)
+                if lost:
+                    print(f"⚠ cmd '{rec.get('name')}' (guild {gid}) فایلی ونبووە: {lost}", flush=True)
+        print(f"📁 CONFIG_FILE={CONFIG_FILE} | CC_MEDIA_DIR={os.path.abspath(CC_MEDIA_DIR)} | "
+              f"فایلی کۆماند: {total} ، ونبوو: {missing}", flush=True)
+        if missing:
+            print("⚠ ئەگەر فایلەکان دوای هەر ڕیدیپلۆیەک دەچن، Railway Volume بکە بە Mount Path = /data", flush=True)
+    except Exception as ex:
+        print(f"cc media report error: {ex}", flush=True)
+
+
+bot.add_listener(cc_media_startup_report, "on_ready")
+
+
 def cpy_source_cmds(src):
     return list(config.get(str(src.id), {}).get("custom_cmds", []))
 
@@ -9994,6 +10026,9 @@ async def cpy_run(src, dst, names, overwrite):
         rec = src_cmds.get(name)
         if rec is None:
             skipped.append((name, "لە سەرچاوە نەماوە")); continue
+        lost = cc_missing_files(rec)
+        if lost:
+            skipped.append((name, "فایلەکانی لە سێرڤەری سەرچاوە ونبوون (" + ", ".join(lost)[:120] + ")")); continue
         old = cc2_get(dst.id, name) if overwrite else None
         err = cc_name_error(dst.id, name, old)
         if err:
@@ -10005,6 +10040,9 @@ async def cpy_run(src, dst, names, overwrite):
             print(f"coppy-commands error ({name}): {ex}", flush=True)
             cc_delete_files(created)
             skipped.append((name, "فایلەکانی کۆماندەکە ونبوون یان نەکۆپی کران")); continue
+        if cc_missing_files(new):
+            cc_delete_files(created)
+            skipped.append((name, "فایلەکان نەنووسران بۆ دیسک (Volume / شوێنی هەڵگرتن بپشکنە)")); continue
         if old is not None:
             gone = cc_record_files(old)
             old.clear()
@@ -10049,7 +10087,7 @@ class CpyCmdSelect(discord.ui.Select):
         super().__init__(placeholder="📋 کۆماندەکان هەڵبژێرە...", min_values=0, max_values=len(chunk), row=1, options=[
             discord.SelectOption(label=c["name"][:100], value=c["name"][:100],
                                  emoji=CPY_TYPES.get(c.get("action"), ("🧩", ""))[0],
-                                 description=CPY_TYPES.get(c.get("action"), ("", "-"))[1],
+                                 description=("⚠ فایل ونبووە" if cc_missing_files(c) else CPY_TYPES.get(c.get("action"), ("", "-"))[1]),
                                  default=c["name"] in selected)
             for c in chunk])
         self.names = [c["name"] for c in chunk]
