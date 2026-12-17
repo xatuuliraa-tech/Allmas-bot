@@ -9906,6 +9906,293 @@ async def filter_cmd(interaction: discord.Interaction):
 
 
 # =========================================================
+# 29f. /coppy-commands : کۆپیکردنی کۆماندەکانی /add-commands لە سێرڤەرێکەوە بۆ سێرڤەرێکی تر
+# =========================================================
+# - تەنها Owner / Developer ی هەردوو سێرڤەر (سەرچاوە + ئەم سێرڤەرە) دەتوانن بەکاری بهێنن
+# - دەتوانیت جۆرەکان فلتەر بکەیت: بۆکس/ئیمبد ، وەڵام ، پێدانی ڕۆڵ ، لابردنی ڕۆڵ
+# - دەتوانیت چەند کۆماندێک هەڵبژێریت یان هەموویان کۆپی بکەیت
+# - وێنە و ڤیدیۆی بۆکسەکان لەگەڵیان کۆپی دەکرێن
+# - ڕۆڵەکان بەپێی ناو دەدۆزرێنەوە لە سێرڤەری نوێ (ئەگەر نەبوو، دیارینەکراو دەمێنێتەوە)
+import copy as _copy
+
+CPY_TYPES = {
+    "box": ("🖼", "بۆکس / ئیمبد"),
+    "text": ("💬", "تەنها وەڵام"),
+    "give": ("➕", "پێدانی ڕۆڵ"),
+    "remove": ("➖", "لابردنی ڕۆڵ"),
+}
+CPY_PER_PAGE = 25
+
+
+def cpy_source_cmds(src):
+    return list(config.get(str(src.id), {}).get("custom_cmds", []))
+
+
+def cpy_can_read(user, src):
+    """کەسەکە دەبێت Owner/Developer بێت لە سێرڤەری سەرچاوەش"""
+    if user.id == BOT_OWNER_ID:
+        return True
+    m = src.get_member(user.id)
+    return bool(m and is_dev(m))
+
+
+def cpy_sources(user, dst):
+    return [g for g in bot.guilds
+            if g.id != dst.id and cpy_source_cmds(g) and cpy_can_read(user, g)]
+
+
+def cpy_map_role(src, dst, role_id):
+    if not role_id:
+        return None
+    r = src.get_role(role_id)
+    if r is None or r.is_default():
+        return None
+    found = discord.utils.get(dst.roles, name=r.name)
+    return found.id if found and not found.is_default() else None
+
+
+def cpy_clone_record(src, dst, rec, created):
+    """کۆپیی کۆماندێک (فایل + ڕۆڵ). (record, warnings) دەگەڕێنێتەوە"""
+    new = _copy.deepcopy(rec)
+    warns = []
+
+    def clone(rel):
+        data = cc_read_file(rel)
+        if data is None:
+            raise FileNotFoundError(rel)
+        ext = re.sub(r"[^a-z0-9]", "", os.path.splitext(rel)[1].lower())[:5] or "bin"
+        out = cc_save_file(dst.id, data, ext)
+        created.append(out)
+        return out
+
+    box = new.get("box")
+    if box:
+        for k in ("image", "thumb", "video"):
+            if box.get(k):
+                box[k]["path"] = clone(box[k]["path"])
+    for part in new.get("parts") or []:
+        for f in part.get("files", []):
+            f["path"] = clone(f["path"])
+
+    if rec.get("role_id"):
+        new["role_id"] = cpy_map_role(src, dst, rec["role_id"])
+        if new["role_id"] is None:
+            warns.append("ڕۆڵی کۆماندەکە لەم سێرڤەرەدا نەدۆزرایەوە")
+    allowed_src = rec.get("allowed") or []
+    mapped = [x for x in (cpy_map_role(src, dst, r) for r in allowed_src) if x]
+    if allowed_src and not mapped:
+        mapped = [0]      # ئاسایش: بێ ئەمە کۆماندەکە دەبوو بە کراوە بۆ هەموو کەس
+        warns.append("ڕۆڵی بەکارهێنەران نەدۆزرایەوە، تەنها Developer بەکاری دەهێنێت")
+    new["allowed"] = mapped
+    return new, warns
+
+
+async def cpy_run(src, dst, names, overwrite):
+    ok, skipped, notes = [], [], []
+    src_cmds = {c["name"]: c for c in cpy_source_cmds(src)}
+    for name in names:
+        rec = src_cmds.get(name)
+        if rec is None:
+            skipped.append((name, "لە سەرچاوە نەماوە")); continue
+        old = cc2_get(dst.id, name) if overwrite else None
+        err = cc_name_error(dst.id, name, old)
+        if err:
+            skipped.append((name, err.replace("❌ ", ""))); continue
+        created = []
+        try:
+            new, warns = await asyncio.to_thread(cpy_clone_record, src, dst, rec, created)
+        except Exception as ex:
+            print(f"coppy-commands error ({name}): {ex}", flush=True)
+            cc_delete_files(created)
+            skipped.append((name, "فایلەکانی کۆماندەکە ونبوون یان نەکۆپی کران")); continue
+        if old is not None:
+            gone = cc_record_files(old)
+            old.clear()
+            old.update(new)
+            cc_delete_files(gone)
+        else:
+            cfg(dst.id)["custom_cmds"].append(new)
+        ok.append(name)
+        for w in warns:
+            notes.append(f"`{name}` — {w}")
+    save_config()
+    return ok, skipped, notes
+
+
+def cpy_report_embed(src, ok, skipped, notes):
+    e = discord.Embed(title="📥 کۆپیکردنی کۆماندەکان تەواو بوو", color=discord.Color.green() if ok else discord.Color.red())
+    e.description = f"لە سێرڤەری **{src.name}**\n✅ کۆپی کران: **{len(ok)}**   |   ⏭ بازدران: **{len(skipped)}**"
+    if ok:
+        e.add_field(name="✅ کۆپی کران", value=(", ".join(f"`{n}`" for n in ok))[:1000], inline=False)
+    if skipped:
+        e.add_field(name="⏭ بازدران", value="\n".join(f"`{n}` — {why}" for n, why in skipped)[:1000], inline=False)
+    if notes:
+        e.add_field(name="⚠ تێبینی", value="\n".join(notes)[:1000], inline=False)
+    return e
+
+
+class CpyTypeSelect(discord.ui.Select):
+    def __init__(self, types):
+        super().__init__(placeholder="🧩 جۆری کۆماندەکان", min_values=1, max_values=len(CPY_TYPES), row=0, options=[
+            discord.SelectOption(label=label, value=key, emoji=emoji, default=key in types)
+            for key, (emoji, label) in CPY_TYPES.items()])
+
+    async def callback(self, interaction):
+        v = self.view
+        v.types = set(self.values)
+        v.page = 0
+        await v.refresh(interaction)
+
+
+class CpyCmdSelect(discord.ui.Select):
+    def __init__(self, chunk, selected):
+        super().__init__(placeholder="📋 کۆماندەکان هەڵبژێرە...", min_values=0, max_values=len(chunk), row=1, options=[
+            discord.SelectOption(label=c["name"][:100], value=c["name"][:100],
+                                 emoji=CPY_TYPES.get(c.get("action"), ("🧩", ""))[0],
+                                 description=CPY_TYPES.get(c.get("action"), ("", "-"))[1],
+                                 default=c["name"] in selected)
+            for c in chunk])
+        self.names = [c["name"] for c in chunk]
+
+    async def callback(self, interaction):
+        v = self.view
+        v.selected -= set(self.names)
+        v.selected |= set(self.values)
+        await v.refresh(interaction)
+
+
+class CpyPickView(SecBaseView):                  # تەنها Owner / Developer
+    def __init__(self, guild, author_id, src):
+        super().__init__(guild, author_id)
+        self.src = src
+        self.types = set(CPY_TYPES)
+        self.selected = set()
+        self.page = 0
+        self.overwrite = False
+        self.type_sel = None
+        self.cmd_sel = None
+        self.rebuild()
+
+    def filtered(self):
+        return [c for c in cpy_source_cmds(self.src) if c.get("action") in self.types]
+
+    def pages(self):
+        return max(1, -(-len(self.filtered()) // CPY_PER_PAGE))
+
+    def rebuild(self):
+        for item in (self.type_sel, self.cmd_sel):
+            if item is not None:
+                self.remove_item(item)
+        self.type_sel = CpyTypeSelect(self.types)
+        self.add_item(self.type_sel)
+        self.page = min(self.page, self.pages() - 1)
+        chunk = self.filtered()[self.page * CPY_PER_PAGE:(self.page + 1) * CPY_PER_PAGE]
+        self.cmd_sel = CpyCmdSelect(chunk, self.selected) if chunk else None
+        if self.cmd_sel:
+            self.add_item(self.cmd_sel)
+        self.prev_btn.disabled = self.page <= 0
+        self.next_btn.disabled = self.page >= self.pages() - 1
+        self.prev_btn.label = f"{self.page + 1}/{self.pages()}"
+        self.overwrite_btn.label = "ئەگەر هەبوو: بیگۆڕە" if self.overwrite else "ئەگەر هەبوو: بازبدە"
+        self.overwrite_btn.style = discord.ButtonStyle.danger if self.overwrite else discord.ButtonStyle.secondary
+        self.copy_btn.disabled = not self.selected
+
+    def embed(self):
+        flt = self.filtered()
+        e = discord.Embed(title="📥 /coppy-commands", color=discord.Color.blurple())
+        e.description = (f"لە: **{self.src.name}**  ➜  بۆ: **{self.guild.name}**\n"
+                         f"کۆماندی دۆزراوە: **{len(flt)}**   |   هەڵبژێردراو: **{len(self.selected)}**\n"
+                         f"ئەگەر ناوەکە هەبوو: **{'دەگۆڕدرێت' if self.overwrite else 'دەبازدرێت'}**\n\n"
+                         "جۆر هەڵبژێرە، پاشان کۆماندەکان، یان **هەموو** دابگرە.\n"
+                         "ڕۆڵەکان بەپێی ناو دەدۆزرێنەوە لە سێرڤەری نوێ.")
+        if not flt:
+            e.description += "\n\n❌ هیچ کۆماندێک بەو جۆرانە نییە."
+        return e
+
+    async def refresh(self, interaction):
+        self.rebuild()
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="1/1", emoji="◀️", style=discord.ButtonStyle.secondary, row=2)
+    async def prev_btn(self, interaction, button):
+        self.page -= 1
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="دواتر", emoji="▶️", style=discord.ButtonStyle.secondary, row=2)
+    async def next_btn(self, interaction, button):
+        self.page += 1
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="ئەگەر هەبوو: بازبدە", style=discord.ButtonStyle.secondary, row=2)
+    async def overwrite_btn(self, interaction, button):
+        self.overwrite = not self.overwrite
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="هەموو", emoji="☑️", style=discord.ButtonStyle.primary, row=3)
+    async def all_btn(self, interaction, button):
+        self.selected = {c["name"] for c in self.filtered()}
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="پاککردنەوە", emoji="🧹", style=discord.ButtonStyle.secondary, row=3)
+    async def clear_btn(self, interaction, button):
+        self.selected.clear()
+        await self.refresh(interaction)
+
+    @discord.ui.button(label="کۆپی بکە", emoji="📥", style=discord.ButtonStyle.success, row=3)
+    async def copy_btn(self, interaction, button):
+        if not self.selected:
+            await interaction.response.send_message("سەرەتا کۆمانێک هەڵبژێرە 🌷", ephemeral=True); return
+        if not cpy_can_read(interaction.user, self.src):
+            await deny_interaction(interaction); return
+        self.stop()
+        await interaction.response.edit_message(content="⏳ کۆپی دەکرێت...", embed=None, view=None)
+        order = [c["name"] for c in cpy_source_cmds(self.src) if c["name"] in self.selected]
+        ok, skipped, notes = await cpy_run(self.src, self.guild, order, self.overwrite)
+        await interaction.edit_original_response(content=None, embed=cpy_report_embed(self.src, ok, skipped, notes), view=None)
+
+    @discord.ui.button(label="داخستن", emoji="✖️", style=discord.ButtonStyle.danger, row=3)
+    async def cancel_btn(self, interaction, button):
+        self.stop()
+        await interaction.response.edit_message(content="✖️ هەڵوەشایەوە", embed=None, view=None)
+
+
+class CpySourceSelect(discord.ui.Select):
+    def __init__(self, guilds):
+        super().__init__(placeholder="🌐 سێرڤەری سەرچاوە هەڵبژێرە...", row=0, options=[
+            discord.SelectOption(label=g.name[:100], value=str(g.id), description=f"{len(cpy_source_cmds(g))} کۆماند")
+            for g in guilds[:25]])
+
+    async def callback(self, interaction):
+        src = bot.get_guild(int(self.values[0]))
+        if src is None or not cpy_can_read(interaction.user, src):
+            await deny_interaction(interaction); return
+        view = CpyPickView(self.view.guild, self.view.author_id, src)
+        await interaction.response.edit_message(embed=view.embed(), view=view)
+
+
+class CpySourceView(SecBaseView):
+    def __init__(self, guild, author_id, guilds):
+        super().__init__(guild, author_id)
+        self.add_item(CpySourceSelect(guilds))
+
+
+@bot.tree.command(name="coppy-commands", description="کۆپیکردنی کۆماندەکانی /add-commands لە سێرڤەرێکی تریشەوە بۆ ئێرە")
+@app_commands.guild_only()
+async def coppy_commands_cmd(interaction: discord.Interaction):
+    if not is_dev(interaction.user):
+        await deny_interaction(interaction); return
+    guilds = cpy_sources(interaction.user, interaction.guild)
+    if not guilds:
+        await interaction.response.send_message(
+            "❌ هیچ سێرڤەرێکی تر نییە کە بۆتەکە و تۆ (وەک Owner/Developer) تیایدابن و کۆمانی تێدا بێت.", ephemeral=True)
+        return
+    e = discord.Embed(title="📥 /coppy-commands", color=discord.Color.blurple(),
+                      description="سێرڤەری سەرچاوە هەڵبژێرە، کۆماندەکانی بۆ **ئەم سێرڤەرە** کۆپی دەکرێن.")
+    await interaction.response.send_message(embed=e, view=CpySourceView(interaction.guild, interaction.user.id, guilds),
+                                            ephemeral=True)
+
+
+# =========================================================
 # 30. RUN
 # =========================================================
 
