@@ -487,6 +487,20 @@ async def on_member_join(member):
 
 @bot.event
 async def on_member_remove(member):
+    # ---- Kick: ئەگەر Kick کرابێت، لە لۆگی Ban-Mute دەردەکەوێت (وەک Ban / Mute) ----
+    entry = await get_audit_executor(
+        member.guild, discord.AuditLogAction.kick, member.id, delay=1.5)
+    if entry is not None:
+        reason_line = f"\n**Reason:** {entry.reason}" if entry.reason else ""
+        kick_embed = make_embed(
+            "👢 Member Kicked",
+            f"**Member:** {member.mention}\n**Kicked By:** {who(entry)}{reason_line}",
+            discord.Color.orange()
+        )
+        add_user_thumbnail(kick_embed, member)
+        await send_log(member.guild, "ban", kick_embed)
+        return  # Kick کراوە، نەک خۆی چووبێتە دەرەوە، بۆیە لە left-log نانووسرێت
+
     embed = make_embed(
         "📤 Member Left",
         f"Member: {member.mention}\nUsername: {member}\nID: {member.id}",
