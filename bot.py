@@ -4690,9 +4690,9 @@ def xp_board_embed(guild, kind, period):
         description="\n".join(lines)[:4000],
         color=discord.Color.from_rgb(244, 208, 238),   # pastel pink-lilac
     )
-    foot = "⟡ نوێ دەبێتەوە هەر چرکەیەک ⟡"
+    foot =  "⟡"
     if kind == "voice":
-        foot += "\nکات = کاتژمێر:خولەک لە ڤۆیس"
+        foot += "\n Time"
     e.set_footer(text=foot, icon_url=guild.icon.url if guild.icon else None)
     return e
 
