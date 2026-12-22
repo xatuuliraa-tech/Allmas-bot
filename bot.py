@@ -4498,10 +4498,10 @@ XP_TYPES = {
     "voice": ("ڤۆیس", "🎙️"),
 }
 XP_PERIODS = {
-    "d": "ڕۆژانە",
-    "w": "هەفتانە",
-    "m": "مانگانە",
-    "y": "ساڵانە",
+    "d": "Daily",
+    "w": "Weekly",
+    "m": "Monthly",
+    "y": "Annually",
 }
 XP_KEEP = {"d": 45, "w": 20, "m": 26, "y": 10}   # چەند ماوەی کۆن هەڵبگیرێت
 
@@ -4690,9 +4690,9 @@ def xp_board_embed(guild, kind, period):
         description="\n".join(lines)[:4000],
         color=discord.Color.from_rgb(244, 208, 238),   # pastel pink-lilac
     )
-    foot =  "⟡"
+    foot =  ""
     if kind == "voice":
-        foot += "\n Time"
+        foot += "\n "
     e.set_footer(text=foot, icon_url=guild.icon.url if guild.icon else None)
     return e
 
