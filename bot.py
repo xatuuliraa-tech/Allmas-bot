@@ -4692,7 +4692,7 @@ def xp_board_embed(guild, kind, period):
     )
     foot =  "…"
     if kind == "voice":
-        foot += "\n • "
+        foot += "\n du "
     e.set_footer(text=foot, icon_url=guild.icon.url if guild.icon else None)
     return e
 
